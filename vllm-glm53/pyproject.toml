@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vllm-glm53"
+dynamic = ["version"]          # setup.py: 0.1.0+g<git sha>[.dirty] in a checkout, else 0.1.0
+description = "GLM-5.3 (MXFP4) kernels and runners for vLLM on AMD MI355X (gfx950): a vLLM general plugin"
+readme = "README.md"
+requires-python = ">=3.10"
+# vllm, torch, triton, aiter and the ROCm LLVM toolchain come with the ROCm vLLM container (README: tested versions)
+dependencies = []
+
+[project.entry-points."vllm.general_plugins"]
+glm53 = "vllm_glm53:register"
+
+[tool.setuptools.packages.find]
+include = ["vllm_glm53*"]
+
+[tool.setuptools.package-data]
+vllm_glm53 = ["configs/*.csv", "asm/template.s"]
