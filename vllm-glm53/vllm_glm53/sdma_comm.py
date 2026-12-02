@@ -486,7 +486,7 @@ class _Launch:
         p = [int(x) & 0xFFFFFFFF for x in params] + [0] * (4 - len(params))
         struct.pack_into("<5Q4I", self.ring, o, out, *b, *p)
         _chk(self.h.hipModuleLaunchKernel(self.fn, n_wg, 1, 1, self.block, 1, 1, 0, stream, None, self.base + o + 64),
-             "hipModuleLaunchKernel")
+             "hipModuleLaunchKernel", self.h)
 
 
 class _Ptr(int):
@@ -496,9 +496,12 @@ class _Ptr(int):
         return int(self)
 
 
-def _chk(st, what):
-    if st not in (0, 1):
-        raise RuntimeError(f"{what}: status {st:#x}")
+def _chk(st, what, h=None):
+    """A HIP (h: its library, for the error name) or HSA status: 0 is success, anything else raises (HIP's 1 is
+    hipErrorInvalidValue)."""
+    if st:
+        name = f" {h.hipGetErrorName(st).decode()}" if h is not None else ""
+        raise RuntimeError(f"{what}: status {st:#x}{name}")
 
 
 class SdmaComm:
@@ -547,9 +550,9 @@ class SdmaComm:
         self.pool = torch.empty(pool_bytes, dtype=torch.uint8, device=self.dev)
         base, size = vp(), ctypes.c_size_t()
         _chk(h.hipMemGetAddressRange(ctypes.byref(base), ctypes.byref(size), vp(self.pool.data_ptr())),
-             "hipMemGetAddressRange")
+             "hipMemGetAddressRange", h)
         hm = IpcMem()
-        _chk(h.hipIpcGetMemHandle(ctypes.byref(hm), base), "hipIpcGetMemHandle")
+        _chk(h.hipIpcGetMemHandle(ctypes.byref(hm), base), "hipIpcGetMemHandle", h)
         # signals: my ack, my incoming slots per sender
         self.ack = self._sig(0, 2)
         self.inc = {s: [self._sig(1, 2) for _ in range(slots)] for s in self.peers}
@@ -561,7 +564,7 @@ class SdmaComm:
         for e in self.peers:
             p = vp()
             _chk(h.hipIpcOpenMemHandle(ctypes.byref(p), IpcMem.from_buffer_copy(allx[e]["mem"]), 1),
-                 f"hipIpcOpenMemHandle {e}")
+                 f"hipIpcOpenMemHandle {e}", h)
             self.remote[e] = p.value + allx[e]["off"]
             self.ack_of[e] = self._attach(allx[e]["ack"])
             self.out_slot[e] = [self._attach(x) for x in allx[e]["inc"][self.r]]
@@ -610,15 +613,15 @@ class SdmaComm:
             h.hipExtMallocWithFlags.argtypes = [ctypes.POINTER(vp), ctypes.c_size_t, ctypes.c_uint]
             h.hipMemset.argtypes = [vp, ctypes.c_int, ctypes.c_size_t]
             cp = vp()
-            _chk(h.hipExtMallocWithFlags(ctypes.byref(cp), 64, 3), "hipExtMallocWithFlags uncached")
-            _chk(h.hipMemset(cp, 0, 64), "hipMemset")
+            _chk(h.hipExtMallocWithFlags(ctypes.byref(cp), 64, 3), "hipExtMallocWithFlags uncached", h)
+            _chk(h.hipMemset(cp, 0, 64), "hipMemset", h)
             self.cnt = _Ptr(cp.value)
             self.nrel = 0
             # push mode (start(push=True), small steps): the CUs store the pieces (_push_kernel); its tables: peer
             # pool bases + the done counter (uncached, entry 7), per slot the peers' incoming-signal pointers
             pc = vp()
-            _chk(h.hipExtMallocWithFlags(ctypes.byref(pc), 64, 3), "hipExtMallocWithFlags uncached")
-            _chk(h.hipMemset(pc, 0, 64), "hipMemset")
+            _chk(h.hipExtMallocWithFlags(ctypes.byref(pc), 64, 3), "hipExtMallocWithFlags uncached", h)
+            _chk(h.hipMemset(pc, 0, 64), "hipMemset", h)
             self.t_rem = torch.tensor([self.remote[e] for e in self.peers] + pad + [pc.value], dtype=torch.int64,
                                       device=dv)
             self.t_sig = torch.tensor([[self._vptr(self.out_slot[e][j]) for e in self.peers] + [0] + pad
@@ -659,6 +662,7 @@ class SdmaComm:
         h.hipMemGetAddressRange.argtypes = [ctypes.POINTER(vp), ctypes.POINTER(ctypes.c_size_t), vp]
         h.hipIpcGetMemHandle.argtypes = [ctypes.POINTER(IpcMem), vp]
         h.hipIpcOpenMemHandle.argtypes = [ctypes.POINTER(vp), IpcMem, ctypes.c_uint]
+        h.hipGetErrorName.restype = ctypes.c_char_p
         h.hipStreamWriteValue64.argtypes = [vp, vp, c_u64, ctypes.c_uint]
         h.hipStreamWaitValue64.argtypes = [vp, vp, c_u64, ctypes.c_uint, c_u64]
         h.hipModuleLaunchKernel.argtypes = [vp] + [ctypes.c_uint] * 7 + [vp, vp, vp]
@@ -685,10 +689,11 @@ class SdmaComm:
         return p.value
 
     def _wait(self, stream, ptr, value, eq=False):
-        _chk(self.h.hipStreamWaitValue64(stream, ptr, value, 1 if eq else 0, 0xFFFFFFFFFFFFFFFF), "hipStreamWaitValue64")
+        _chk(self.h.hipStreamWaitValue64(stream, ptr, value, 1 if eq else 0, 0xFFFFFFFFFFFFFFFF),
+             "hipStreamWaitValue64", self.h)
 
     def _write(self, stream, ptr, value):
-        _chk(self.h.hipStreamWriteValue64(stream, ptr, value, 0), "hipStreamWriteValue64")
+        _chk(self.h.hipStreamWriteValue64(stream, ptr, value, 0), "hipStreamWriteValue64", self.h)
 
     def _acks(self):
         return min(self.H.hsa_signal_load_relaxed(s) for s in self.ack_of.values())

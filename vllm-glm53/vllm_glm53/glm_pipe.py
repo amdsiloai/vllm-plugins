@@ -442,10 +442,19 @@ def _sdma(tp, dev):
         if any(errs):
             _log(f"SDMA collectives off (RCCL stays): {[e for e in errs if e][0]}")
         else:
+            from .glm_ar import fatal
             from .sdma_comm import SdmaComm
 
-            comm = SdmaComm(tp.cpu_group, dev, pool_bytes=_SDMA_POOL << 20, fused=_SDMA_FUSED,
-                            fused_waves=_SDMA_FWAVES, stamp_calls=1024 if _SDMA_FUSED and _SDMA_STAMPS else 0)
+            try:
+                if os.environ.get("GLM_TEST_SETUP_FAIL") == f"sdma:{tp.rank_in_group}":   # test: one rank fails
+                    raise RuntimeError("GLM_TEST_SETUP_FAIL")
+                comm = SdmaComm(tp.cpu_group, dev, pool_bytes=_SDMA_POOL << 20, fused=_SDMA_FUSED,
+                                fused_waves=_SDMA_FWAVES, stamp_calls=1024 if _SDMA_FUSED and _SDMA_STAMPS else 0)
+            except Exception as e:
+                # fatal (as glm_ar's setups): SdmaComm is collective (IPC handles over the CPU group), a rank that
+                # fell back alone would leave its peers inside the exchange or on SDMA
+                fatal(f"glm pipe: SDMA collectives' setup failed on TP rank {tp.rank_in_group} "
+                      f"({type(e).__name__}: {e}); GLM_PIPE_SP=0 GLM_SDMA=0 keep the prefill collectives on RCCL")
             _log(f"SDMA collectives on: engines {comm.engine}, pool {_SDMA_POOL} MiB per rank, fused recvsum "
                  f"{_SDMA_FUSED} x {_SDMA_FWAVES} waves")
         _sdma_comm[dev.index] = comm
