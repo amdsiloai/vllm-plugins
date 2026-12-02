@@ -17,7 +17,7 @@ Every rank must issue the same calls with the same shapes in the same order. Whe
 result is in `out` and x may be reused.
 
 Protocol per call c (W ranks, P = W - 1 peers):
-- Landing: a pool per rank (torch memory, IPC-shared once), used as a byte ring; call c reserves P pieces at the
+- Landing: a pool per rank (hipMalloc, IPC-shared once), used as a byte ring; call c reserves P pieces at the
   same offset on every rank (deterministic), sender s's piece at slot index(s among the receiver's peers).
 - Copies: the host enqueues c's P outgoing copies (hsa_amd_memory_async_copy_on_engine) gated on one local
   dependency signal; each completes on the receiver's incoming signal for (sender, c % K) (an IPC signal the
@@ -545,18 +545,21 @@ class SdmaComm:
             if not m.value:
                 raise RuntimeError(f"no preferred engine {self.r} -> {e}")
             self.engine[e] = (m.value & -m.value).bit_length() - 1
-        # the landing pool (torch memory; IPC handle of its allocation + offset)
+        # the landing pool: hipMalloc'd, not torch memory (with PYTORCH_HIP_ALLOC_CONF=expandable_segments:True torch's
+        # memory has no IPC handle: hipIpcGetMemHandle fails), seen by torch through a view
         self.pool_bytes = pool_bytes
-        self.pool = torch.empty(pool_bytes, dtype=torch.uint8, device=self.dev)
-        base, size = vp(), ctypes.c_size_t()
-        _chk(h.hipMemGetAddressRange(ctypes.byref(base), ctypes.byref(size), vp(self.pool.data_ptr())),
-             "hipMemGetAddressRange", h)
+        pp = vp()
+        _chk(h.hipMalloc(ctypes.byref(pp), pool_bytes), "hipMalloc landing pool", h)
+
+        class _A:
+            __cuda_array_interface__ = dict(shape=(pool_bytes,), typestr="|u1", data=(pp.value, False), version=3)
+        self.pool = torch.as_tensor(_A(), device=self.dev)
         hm = IpcMem()
-        _chk(h.hipIpcGetMemHandle(ctypes.byref(hm), base), "hipIpcGetMemHandle", h)
+        _chk(h.hipIpcGetMemHandle(ctypes.byref(hm), pp), "hipIpcGetMemHandle", h)
         # signals: my ack, my incoming slots per sender
         self.ack = self._sig(0, 2)
         self.inc = {s: [self._sig(1, 2) for _ in range(slots)] for s in self.peers}
-        mine = {"mem": bytes(hm), "off": self.pool.data_ptr() - base.value, "ack": self._ipc(self.ack),
+        mine = {"mem": bytes(hm), "ack": self._ipc(self.ack),
                 "inc": {s: [self._ipc(x) for x in v] for s, v in self.inc.items()}}
         allx = [None] * self.W
         dist.all_gather_object(allx, mine, group=group)
@@ -565,7 +568,7 @@ class SdmaComm:
             p = vp()
             _chk(h.hipIpcOpenMemHandle(ctypes.byref(p), IpcMem.from_buffer_copy(allx[e]["mem"]), 1),
                  f"hipIpcOpenMemHandle {e}", h)
-            self.remote[e] = p.value + allx[e]["off"]
+            self.remote[e] = p.value
             self.ack_of[e] = self._attach(allx[e]["ack"])
             self.out_slot[e] = [self._attach(x) for x in allx[e]["inc"][self.r]]
         self.ackp = {e: self._vptr(s) for e, s in self.ack_of.items()}
@@ -659,7 +662,7 @@ class SdmaComm:
         H.hsa_signal_load_relaxed.restype = c_i64
         H.hsa_amd_memory_async_copy_on_engine.argtypes = [vp, c_u64, vp, c_u64, ctypes.c_size_t, c_u32,
                                                           ctypes.POINTER(c_u64), c_u64, ctypes.c_int, ctypes.c_bool]
-        h.hipMemGetAddressRange.argtypes = [ctypes.POINTER(vp), ctypes.POINTER(ctypes.c_size_t), vp]
+        h.hipMalloc.argtypes = [ctypes.POINTER(vp), ctypes.c_size_t]
         h.hipIpcGetMemHandle.argtypes = [ctypes.POINTER(IpcMem), vp]
         h.hipIpcOpenMemHandle.argtypes = [ctypes.POINTER(vp), IpcMem, ctypes.c_uint]
         h.hipGetErrorName.restype = ctypes.c_char_p
