@@ -56,6 +56,10 @@ Both configs below are the ones we test with, run verbatim. They use the model's
   lengths) MTP 5 was ~1 % ahead at 32 concurrent sessions and MTP 3 ~4 % ahead at 64;
 - quick-reduce INT4 all-reduces (`VLLM_ROCM_QUICK_REDUCE_QUANTIZATION=NONE` for bf16 all-reduces, at some speed);
 - prefix caching on (agentic traffic). It also works off (`--no-enable-prefix-caching`);
+- GLM's reasoning and tool-call parsers (`--reasoning-parser glm47 --tool-call-parser glm47
+  --enable-auto-tool-choice`): chat replies carry the thinking in `reasoning` and tool calls as `tool_calls`.
+  Without the reasoning parser the thinking and its `</think>` end up in the reply's `content`. Plain completions
+  are unaffected either way;
 - `VLLM_HTTP_TIMEOUT_KEEP_ALIVE=900`: the server keeps idle HTTP connections 900 s instead of 5. Agentic clients idle
   longer than 5 s between turns, and a client reusing a pooled connection just as the server closes it loses that
   request (`ServerDisconnectedError` / connection reset / broken pipe on the client, nothing in the server log).
@@ -78,7 +82,7 @@ vllm serve amd/GLM-5.3-Quark-MXFP4-AttnFP8 \
   --compilation-config '{"pass_config": {"fuse_rope_kvcache_cat_mla": true}, "use_inductor_graph_partition": true}' \
   --hf-overrides '{"use_index_cache": true, "index_topk_freq": 4, "index_share_for_mtp_iteration": false}' \
   --async-scheduling --speculative-config '{"method": "mtp", "num_speculative_tokens": 3}' \
-  --enable-prefix-caching
+  --enable-prefix-caching --reasoning-parser glm47 --tool-call-parser glm47 --enable-auto-tool-choice
 ```
 
 ### TP4, DCP4 (4 GPUs, ~10 x 1M tokens of KV)
@@ -97,7 +101,7 @@ vllm serve amd/GLM-5.3-Quark-MXFP4-AttnFP8 \
   --compilation-config '{"pass_config": {"fuse_rope_kvcache_cat_mla": true}, "use_inductor_graph_partition": true}' \
   --hf-overrides '{"use_index_cache": true, "index_topk_freq": 4, "index_share_for_mtp_iteration": false}' \
   --async-scheduling --speculative-config '{"method": "mtp", "num_speculative_tokens": 3}' \
-  --enable-prefix-caching
+  --enable-prefix-caching --reasoning-parser glm47 --tool-call-parser glm47 --enable-auto-tool-choice
 ```
 
 Without DCP, drop `--decode-context-parallel-size`, `--cp-kv-cache-interleave-size` and
