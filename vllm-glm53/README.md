@@ -171,3 +171,7 @@ so only the features you enable run.
 
 Diagnostics: `GLM_STATS=<s>` (the default of 60 logs the steps per path), `GLM_SYNC_CENSUS=1|2` (GPU syncs by call
 site). The full list is in the module docstrings of `vllm_glm53/glm_*.py`.
+
+## License
+
+MIT (`LICENSE`). `vllm_glm53/kernels/mla/gumla.py` is derived from AITER (MIT); `NOTICE` has its license.
