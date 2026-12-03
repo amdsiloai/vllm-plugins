@@ -80,7 +80,6 @@ vllm serve amd/GLM-5.3-Quark-MXFP4-AttnFP8 \
   --trust-remote-code --kv-cache-dtype fp8 --gpu-memory-utilization 0.9 --max-model-len 1048576 \
   --max-num-batched-tokens 16384 --max-num-seqs 256 --block-size 64 \
   --compilation-config '{"pass_config": {"fuse_rope_kvcache_cat_mla": true}, "use_inductor_graph_partition": true}' \
-  --hf-overrides '{"use_index_cache": true, "index_topk_freq": 4, "index_share_for_mtp_iteration": false}' \
   --async-scheduling --speculative-config '{"method": "mtp", "num_speculative_tokens": 3}' \
   --enable-prefix-caching --reasoning-parser glm47 --tool-call-parser glm47 --enable-auto-tool-choice
 ```
@@ -99,7 +98,6 @@ vllm serve amd/GLM-5.3-Quark-MXFP4-AttnFP8 \
   --trust-remote-code --kv-cache-dtype fp8 --gpu-memory-utilization 0.9 --max-model-len 1048576 \
   --max-num-batched-tokens 16384 --max-num-seqs 256 --block-size 64 \
   --compilation-config '{"pass_config": {"fuse_rope_kvcache_cat_mla": true}, "use_inductor_graph_partition": true}' \
-  --hf-overrides '{"use_index_cache": true, "index_topk_freq": 4, "index_share_for_mtp_iteration": false}' \
   --async-scheduling --speculative-config '{"method": "mtp", "num_speculative_tokens": 3}' \
   --enable-prefix-caching --reasoning-parser glm47 --tool-call-parser glm47 --enable-auto-tool-choice
 ```
