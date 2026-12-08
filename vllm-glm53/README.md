@@ -15,8 +15,8 @@ A testing build: install it from a checkout of this repository.
 ## Requirements
 
 - AMD Instinct MI355X (gfx950); 4 or 8 GPUs.
-- A ROCm vLLM container. Tested on vLLM 0.34.0rc1.dev1108 and 0.34.1rc1.dev254, torch 2.13.0+rocm10.0.0, amd-aiter 0.1.29.post1,
-  flydsl 0.5.0 (Python 3.14).
+- A ROCm vLLM container. Tested on `vllm/vllm-openai-rocm:v0.35.0` (vLLM 0.35.0, torch 2.13.0+rocm10.1.0, amd-aiter
+  0.1.30.post2, flydsl 0.5.3, Python 3.14).
 - ROCm's LLVM `clang` and `ld.lld`, found on `PATH`, in `/opt/rocm*/llvm/bin` or in the `rocm-sdk-devel` wheel. Our
   kernels are assembled on first use and cached in `~/.cache/vllm_glm53/kernels/<version>` (`GLM_KERNEL_CACHE`
   overrides). Without the toolchain the plugin logs an error and the server runs stock vLLM.
@@ -111,11 +111,12 @@ Container notes:
   profiler hooks add ~0.5 µs to every eager launch; only speed is affected.
 - The plugin sets `DEBUG_HIP_DYNAMIC_QUEUES=0` (static HIP queues) unless you set it. With dynamic queues, the
   communication and compute streams can share a hardware queue at random, a 30-46 % slower server.
+- `vllm/vllm-openai-rocm:v0.35.0` logs "Module mooncake.ep was found but failed to import" with a traceback at
+  start-up (vLLM probing an optional package the image built without EP). It is harmless.
 
 ## Results with these configs
 
-2026-11-23 (2026-11-28 where marked): fresh servers from the installed package on MI355X with a fresh kernel cache,
-the container above. Several values in a cell are separate runs (successive builds).
+Fresh servers from the installed package on MI355X with a fresh kernel cache, `vllm/vllm-openai-rocm:v0.35.0`.
 - **TTFT:** a lone 200k-token prompt.
 - **gsm8k:** 8-shot, all 1319 questions, 64 concurrent requests. One run's standard error is ~±0.009.
 - **Needle:** 2 haystacks x 200k tokens x 32 needles.
@@ -123,12 +124,13 @@ the container above. Several values in a cell are separate runs (successive buil
 
 | config | KV cache (tokens) | 200k TTFT | gsm8k | needle | decode 200k c16 / c32 step |
 |---|---|---|---|---|---|
-| TP8 DCP8 | 28.98M (28.75M on vLLM 0.34.1rc1.dev254) | 4.36 / 4.35 / 4.35 s; 2026-11-28 4.28 s | 0.880 / 0.889 / 0.895; 2026-11-28 0.889 | 64 / 64 (all runs) | 22.6 / 26.9 ms; 22.6 / 26.8 ms; with the 2026-11-23 decode kernels 21.7 / 26.3 ms; 2026-11-28 build (0.34.1rc1.dev254) 17.9 / 22.0 ms |
-| TP4 DCP4 | 10.46M | 5.86 / 5.87 s | 0.896 / 0.891 | 64 / 64 (both runs) | |
-| TP8 without DCP | 3.68M | 4.23 s | 0.902 | 64 / 64 | |
+| TP8 DCP8 | 28.69M | 4.28 s | 0.886 | 64 / 64 | 17.7 / 21.7 ms |
+| TP4 DCP4 | 10.30M | 5.78 s | 0.880 | 64 / 64 | |
+| TP8 without DCP | 3.68M | 4.22 s | 0.892 | 64 / 64 | |
 
-For reference, stock vLLM with the same recipe takes ~10.9 s for a 200k TTFT at TP4 and 9.40 s at TP8 (without DCP: stock can't run DCP here); stock TP8 decode at 200k c1 / c16 is 13.3 / 26.9 ms a step vs 9.5 / 17.6 ms with TP8 DCP8; a lone 1M-token prompt
-takes 116.0 s stock vs 30.0 s with TP8 DCP8 and 123.4 s stock vs 40.0 s with TP4 DCP4 (2026-11-28). Every server started in ~1.5 min (weights in ~18 s), with 0 tracebacks.
+For reference (vLLM 0.34.1, 2026-11-28), stock vLLM with the same recipe takes ~10.9 s for a 200k TTFT at TP4 and 9.40 s at TP8 (without DCP: stock can't run DCP here); stock TP8 decode at 200k c1 / c16 is 13.3 / 26.9 ms a step vs 9.5 / 17.6 ms with TP8 DCP8; a lone 1M-token prompt
+takes 116.0 s stock vs 30.0 s with TP8 DCP8 and 123.4 s stock vs 40.0 s with TP4 DCP4. On v0.35.0 every server started
+in ~1.5 min (weights in ~15 s) and logged no errors.
 
 ## Knobs
 
