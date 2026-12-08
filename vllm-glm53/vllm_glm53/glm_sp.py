@@ -1276,12 +1276,15 @@ def run(model, input_ids, positions, inputs_embeds, sd, log, dp_only=False):
     W, R = tp.world_size, tp.rank_in_group
     st = torch.cuda.current_stream()
     l0 = model.layers[model.start_layer]
-    if getattr(getattr(l0.self_attn, "impl", None), "dcp_world_size", 1) > 1:
+    dcp = getattr(getattr(l0.self_attn, "impl", None), "dcp_world_size", 1) > 1
+    if dcp:
         dp_only = True          # DCP: the DP path in every layer or not at all (vLLM's forward: glm_dcp._mixed)
     n0 = (inputs_embeds if inputs_embeds is not None else input_ids).shape[0]
     from . import glm_spg
-    # GLM_SP_GRAPH: a one-sub-batch DCP step of the target model, padded to a row bucket, with graph segments
-    gb = glm_spg.bucket(n0, _ONE) if (glm_spg.MAX and dp_only and model.end_layer - model.start_layer > 1) else None
+    # GLM_SP_GRAPH: a one-sub-batch DCP step of the target model, padded to a row bucket, with graph segments (DCP
+    # only: its attention core is glm_dcp_sp's; without DCP a small step takes the plain DP path)
+    gb = (glm_spg.bucket(n0, _ONE) if (glm_spg.MAX and dcp and dp_only and model.end_layer - model.start_layer > 1)
+          else None)
     pad = (gb - n0) if gb else ((-n0) % (2 * W) if _SPLIT == 0.5 else 0)
     N = n0 + pad
     a = min(max(W, int(round(N * _SPLIT / W)) * W), N - W)
