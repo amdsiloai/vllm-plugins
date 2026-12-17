@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vllm-glm53flash"
+dynamic = ["version"]          # setup.py: <base>+g<git sha>[.dirty] in a git checkout, else <base>
+description = "GLM-5.3-Flash (MXFP4) kernels for vLLM on AMD MI355X (gfx950): a vLLM general plugin"
+readme = "README.md"
+requires-python = ">=3.11"
+# vllm, torch, triton, aiter and the ROCm toolchain come with the ROCm vLLM container (README: tested versions)
+dependencies = []
+
+[project.entry-points."vllm.general_plugins"]
+glm53flash = "vllm_glm53flash:register"
+
+[tool.setuptools.packages.find]
+include = ["vllm_glm53flash*"]
+
+[tool.setuptools.package-data]
+vllm_glm53flash = ["stacks.toml", "configs/*.csv", "kernels/*.hip", "sdma/asm/template.s"]
