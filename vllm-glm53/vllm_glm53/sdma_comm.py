@@ -504,6 +504,39 @@ def _chk(st, what, h=None):
         raise RuntimeError(f"{what}: status {st:#x}{name}")
 
 
+_HSA_AGENT_INFO_DEVICE, _HSA_DEVICE_TYPE_GPU = 17, 1
+_HSA_AMD_AGENT_INFO_BDFID, _HSA_AMD_AGENT_INFO_DOMAIN = 0xA006, 0xA00F
+_PciLoc = tuple[int, int, int]   # (domain, bus, device)
+
+
+def _pci(loc: _PciLoc) -> str:
+    """A PCI location as lspci -D prints it (without the function)."""
+    dom, bus, dev = loc
+    return f"{dom:04x}:{bus:02x}:{dev:02x}"
+
+
+def _rank_key(props: "torch._C._CudaDeviceProperties") -> _PciLoc:
+    """The PCI location (domain, bus, device) of a rank's GPU.
+
+    Torch has no PCI function: one GPU per location is assumed, so compute partitioning (several agents per location,
+    e.g. CPX) collides and the lookup raises.
+    """
+    return props.pci_domain_id, props.pci_bus_id, props.pci_device_id
+
+
+def _agent_key(hsa: ctypes.CDLL, agent: int) -> tuple[int, _PciLoc | None]:
+    """(HSA status, the agent's _rank_key if it is a GPU and every query succeeded, else None)."""
+    kind, dom, bdf = c_u32(), c_u32(), c_u32()
+    st = hsa.hsa_agent_get_info(agent, _HSA_AGENT_INFO_DEVICE, ctypes.byref(kind))
+    if st or kind.value != _HSA_DEVICE_TYPE_GPU:
+        return st, None
+    st = (hsa.hsa_agent_get_info(agent, _HSA_AMD_AGENT_INFO_DOMAIN, ctypes.byref(dom))
+          or hsa.hsa_agent_get_info(agent, _HSA_AMD_AGENT_INFO_BDFID, ctypes.byref(bdf)))
+    if st:
+        return st, None
+    return st, (dom.value, bdf.value >> 8, (bdf.value >> 3) & 0x1F)   # BDFID: bus << 8 | device << 3 | function
+
+
 class SdmaComm:
     def __init__(self, group, device, pool_bytes=1 << 30, slots=64, deps=4096, mode="kernel", wb=False,
                  fused=0, fused_waves=4, fused_sleep=0, fused_unroll=1, stamp_calls=0):
@@ -518,25 +551,23 @@ class SdmaComm:
         self.H = H = _lib("libhsa-runtime64.so", "libhsa-runtime64.so.1")
         self._types()
         _chk(H.hsa_init(), "hsa_init")
-        # agents of every rank's GPU, by PCI bus
-        bus = torch.cuda.get_device_properties(self.dev).pci_bus_id
-        buses = [None] * self.W
-        dist.all_gather_object(buses, bus, group=group)
+        # agents of every rank's GPU, by PCI location (domain, bus, device): GPUs may share a bus across domains
+        keys = [None] * self.W
+        dist.all_gather_object(keys, _rank_key(torch.cuda.get_device_properties(self.dev)), group=group)
         gpus = {}
 
         def _agent(a, data):
-            kind = c_u32()
-            H.hsa_agent_get_info(a, 17, ctypes.byref(kind))
-            if kind.value == 1:
-                bdf = c_u32()
-                H.hsa_agent_get_info(a, 0xA006, ctypes.byref(bdf))
-                gpus.setdefault(bdf.value >> 8, []).append(a)
-            return 0
+            st, key = _agent_key(H, a)
+            if key is not None:
+                gpus.setdefault(key, []).append(a)
+            return st   # nonzero stops the iteration, which returns it
         self._acb = self._AGENT_CB(_agent)
         _chk(H.hsa_iterate_agents(self._acb, None), "iterate agents")
-        if any(len(gpus.get(b, [])) != 1 for b in buses):
-            raise RuntimeError(f"rank buses {buses} do not map to one HSA agent each ({sorted(gpus)})")
-        self.agent = [gpus[b][0] for b in buses]
+        if any(len(gpus.get(k, [])) != 1 for k in keys):
+            msg = (f"rank PCI locations {[_pci(k) for k in keys]} do not map to one HSA agent each "
+                   f"(GPU agents: {[_pci(k) for k in sorted(gpus) for _ in gpus[k]]})")
+            raise RuntimeError(msg)
+        self.agent = [gpus[k][0] for k in keys]
         self.engine = {}
         for e in self.peers:
             m = c_u32()
